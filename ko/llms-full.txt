@@ -6571,6 +6571,159 @@ PTY intelligence reaches stage two: elanous works inside Codex and Claude Code, 
 
 ---
 
+# 0.4.30
+
+Source: https://docs.elanous.ai/releases/0-4-30/
+
+## What you get
+
+- Unified account sign-up, handle setup, recovery key, and vault configuration into a single window that follows the app's dark theme and guides you one step at a time.
+- Added email-code sign-in, in-place handle updates, member data export, and the ability to connect a computer directly from sign-in.
+- Added vault backup for free-tier personal vaults, automatic backup syncing when signing in on another computer with the same keys, and smarter recovery-key prompts that do not ask again once saved on a device.
+- Kept published member pages online even when your computer is turned off, and allowed undoing an accidentally created company before anything is stored for it.
+- Improved sign-in, key-backup, and connection error messages so you get clearer reasons for failures and the app only blames the internet when you are offline.
+- Sped up Windows installation and background service startup by unpacking a single bundle and running the service from a single file, while preventing console window flashes.
+- Updated macOS app updates so the background service and CLI stay on the same version automatically.
+- Improved startup and update reliability so updates do not wait on sign-in prompts, the app recovers cleanly after a power loss, and failed studio updates roll back to the last working version.
+- Prevented the start window and web pages from getting stuck on a blank white screen—even when browser storage is restricted—and prevented cached files from mixing versions after an update.
+- Moved owner decisions and approvals into a dedicated Headquarters menu so they no longer clutter the chat.
+- Added support for rendering Mermaid diagrams and charts directly in chat answers across both the app and the terminal.
+- Added support for reading Excel files in chat and preserving original attachment filenames, including spaces and brackets.
+- Improved chat-built web pages with visual draft, color, and diagram selection, working booking sections, full theme switching, tailored imagery for common business types, and a direct browser-tab preview with a shareable link and QR code.
+- Added in-chat permission prompts when a connected tool needs approval instead of failing silently, and added cost confirmation before paid video generation steps.
+- Improved natural-language form filling from saved details, kept form previews intact if loading is cancelled, and fixed editing and restarting a message after using tools.
+- Preserved terminal prompts and any keys typed while reconnecting across background service restarts.
+- Fixed `Ctrl+C` in the Windows terminal, preserved consecutive spaces in the shell (including in Safari and on iPad), and improved iPad Safari layout and typing stability.
+- Prevented the embedded browser from covering Settings or hiding search lists, eliminated toolbar overlap in narrow windows, and improved file upload and download handling.
+- Added the ability to turn recorded browser sessions into a video from the app, and preserved Korean IME input and native paste during desktop automation.
+- Localized desktop menus, side panels, and chat and terminal controls to match the active screen language, including full Korean support.
+- Preserved manually entered or edited keys in the vault, added confirmation with undo before changing other programs' settings, and ensured selected AI models are used as requested.
+
+## Feat
+
+## Fix
+
+## Security
+
+## Known issues
+
+---
+
+# 0.4.29
+
+Source: https://docs.elanous.ai/releases/0-4-29/
+
+## What you get
+
+- Sign up and sign in from one desktop window, including by email code. Setup asks one question at a time, and account settings are easier to find.
+- Free members can back up personal vaults and connect another computer with the same keys. Vault keys sync independently, and backup refusals explain why they happened.
+- Keep control of AI keys: pasted keys stay in the vault, and changes to other programs require your approval and can be undone.
+- Create a page in chat, choose visually from drafts and colors, add a working booking section, and open the result in its own browser tab. Published member pages can stay available when your computer is off.
+- See diagrams and charts rendered in answers, and edit and restart a chat request even after it has used tools.
+- Get clearer browser handoffs: sign-in pages become your turn, requests to open another site can reach your phone, and the browser explains why a command stopped.
+- Use the terminal more reliably: input is kept during reconnection, spaces are preserved, and Ctrl+C stops running programs on Windows. The web app also fits and accepts terminal input on iPad.
+- Navigate more comfortably in small windows, with a wider chat area and browser controls that no longer overlap. Chat and desktop menus also better match the screen language.
+- Install on Linux without build tools, and update the desktop app without waiting for sign-in. On macOS, app updates also bring the service and terminal command up to date.
+- Recover more easily when something goes wrong: missing web pages retry automatically, and a studio can reopen its last good version after an update fails.
+- Review the cost and approve each paid video order before it is placed.
+
+## Feat
+
+## Fix
+
+## Security
+
+## Known issues
+
+---
+
+# 0.4.28
+
+Source: https://docs.elanous.ai/releases/0-4-28/
+
+## What you get
+
+- Sign up, pick a handle, save a recovery key, and open your vault in one window. First-time setup asks one question at a time, shows your member address, and follows the app’s dark theme.
+- Web sign-in finishes on your member page. A cancelled or ended sign-in has one way back. After Google, the page matches the rest of the app, and a locked handle says so.
+- A handle chosen for you can be changed once right away, and you are told when it can be changed again. Account settings show your member address first and let you change the handle in place. A handle address opened without this computer looks like the member page.
+- Sign in with an email code. Signing in again does not add consent; you agree when you join, or when you turn a feature on. Email codes are limited per network line.
+- See whether a company membership uses the company’s own Google login. A company code can be sent only after you agree, and it opens the company vault. A company created by mistake can be undone while nothing is kept for it.
+- Connect this computer from the app’s own sign-in, with a session that stays on this device. If a connected computer’s address is not ready, the app says so and tries again. This computer is bound to the membership, and what you are entitled to stays in sync, including a check that still applies offline.
+- A second computer with the same keys joins the account backup. A key saved in the app really goes into the backup, and a key already here can join a newer backup from another computer. Free members can back up a personal vault marked for backup.
+- A refused key backup gives its own reason, and an older desktop app is told when keys are not backed up. The vault opens once after the desktop starts. A slow vault or server says so and tries again. An upload says which kind of vault it is, and a refusal says why.
+- You can step back in the account step. The app asks whose keys they are and checks the saved recovery key. A one-computer code returned in the app can be entered again on that same computer.
+- Setup finishes once after sign-in and does not start itself again. Updates no longer wait for the account question or for the old program to start. On Windows, setup does not guess how long is left, and the hidden setup step no longer flashes a black console.
+- The app starts again after a restart even if Windows still has the service’s old number. On a Mac, updating the app also updates the background service and the terminal command. The command-line updater tells you to update in the app.
+- On Windows, installation unpacks one finished tree, the web screen can be added without unpacking the whole package, and the service starts from a single file.
+- A listed tablet can enter headquarters with the company account, and a company code can be entered on the website. The headquarters address on the web never takes the owner key. Nothing typed in headquarters mode reaches this computer’s terminal. An operator can switch the app to headquarters and back.
+- Attached files keep their names, including spaces and brackets, and the chat keeps its own title. When it is known, the chat shows how full it is in one short word.
+- A diagram in an answer is drawn, including a Mermaid block, and it waits until the answer has finished. You can choose by eye among drafts, colors, and diagrams.
+- A page in chat is assembled from ready blocks no matter which model answered, opens in its own browser tab, and a draft you pick becomes that page instead of an empty app folder. A card knows its own page, an order app stays an app, and a tab says when it is a preview.
+- A page you make can take bookings, including from “take bookings too” in chat. Your photo can appear on that page, and the work is given only to the AI you signed in with.
+- A flower shop, a workshop, a classroom, and a place to stay have their own pictures. Choosing a theme really changes the wireframe.
+- On a Korean screen, menus, the stop button, the centre, the side panel, and browser questions are in Korean. The browser names the button to press and gives you time to read, and the assistant says which other tab it is reading.
+- In a narrow window the browser toolbar no longer overlaps. A small window leaves room for the chat so the terminal is not squeezed. The browser no longer stays on top of Settings and other pages.
+- Files you allow are actually sent, and a small file still waits for an answer. On Windows, “Connect AI Subscription…” stays available while an AI is already connected, and the first question is asked while Windows tools are still being prepared.
+- The terminal prompt comes back after a restart. Keys typed while it is coming back are kept. Two spaces stay two spaces in the shell, including in Safari and on iPad. On Windows, Ctrl+C stops the program that is running.
+- On iPad in Safari, the page fits and the terminal can be typed in. If a page’s files or first screen do not arrive, it says so and opens again by itself.
+- The first message after the app starts is kept, and a chat question survives a reconnect. This device can leave the owner’s decisions out of the chat.
+- You can start from a working studio sample, use a local model, work from chat or from the market, and share a work.
+- Changing a photo-booth background keeps the subject. The “made with elanous” line stays off until you turn it on.
+- When a build finishes, the result is in your language, the app opens, and you are told where it is. If an approval does not know a tool, the window says so.
+- You can export your member data. An office PC is checked against its own readiness standard.
+- Customer packages leave out test worlds, test key files stay out of the public copy, and paid studios and private services are not published. Vault entry and capture windows you own are guarded against being read from the side.
+
+## Feat
+
+
+## Perf
+
+
+## Fix
+
+
+## Security
+
+
+## Known issues
+
+---
+
+# 0.4.27
+
+Source: https://docs.elanous.ai/releases/0-4-27/
+
+## What you get
+
+- Get more dependable chat: messages appear promptly, follow-up messages wait their turn, and Stop ends an answer in progress. If a connection drops, chat reconnects and keeps interrupted answers visible.
+- See tables and pages directly in the conversation, and keep the message box visible during longer sessions.
+- Stay in control of browser tasks: sign-ins, verification codes, payments, and form submissions pause for your input or approval.
+- Fill in a web form with your saved details from a button in the browser. You see it first, and you can undo it.
+- Create a booth from a written brief, compare concepts, edit it in chat, and undo individual changes. Save and reopen your project or create a proposal PDF.
+- Open and save workflows on your computer.
+- Enjoy a more responsive terminal that preserves its screen when the connection drops and tells you when its shell has ended.
+- Keep working through updates with fewer interruptions: active tabs wait until you are idle, and the desktop app restarts its service if it stops.
+- On Windows, update from the app.
+- Get clearer setup, update, and chat messages in your device’s language, with improved support for Korean text.
+
+## Feat
+
+
+## Perf
+
+
+## Fix
+
+
+## Security
+
+
+## Known issues
+
+- On Windows, chat cannot read an attached spreadsheet (such as a .csv file) yet.
+
+---
+
 # 0.4.25
 
 Source: https://docs.elanous.ai/releases/0-4-25/
